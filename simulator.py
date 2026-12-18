@@ -1,10 +1,9 @@
 """
-simulator.py — Member 2: Interactive & Batch String Simulator
-==============================================================
-Simulates an input string character-by-character on any Automaton (ε-NFA, DFA,
-or Minimized DFA), producing:
+simulator.py — Member 2: Interactive & Batch ε-NFA String Simulator
+====================================================================
+Simulates an input string character-by-character on an ε-NFA, producing:
   - Step-by-step SimulationFrames (active states + highlighted edges)
-  - Detailed textual simulation trace for the output window
+  - Detailed manual calculation trace (`move` and `ε-closure` at every step)
   - Automated BFS sample test string generator (accepted & rejected cases)
 """
 
@@ -19,7 +18,7 @@ from automata_engine import EPSILON, Automaton, _format_state_set, _state_sort_k
 
 @dataclass
 class SimulationFrame:
-    """Snapshot of the automaton configuration at a given simulation step."""
+    """Snapshot of the ε-NFA configuration at a given simulation step."""
 
     step_index: int
     char_index: int  # -1 before reading any symbol
@@ -41,18 +40,16 @@ class SimulationResult:
 
 
 def epsilon_closure_with_edges(
-    automaton: Automaton, seed_states: Iterable[str]
+    nfa: Automaton, seed_states: Iterable[str]
 ) -> Tuple[Set[str], Set[Tuple[str, str, str]]]:
-    """
-    Compute ε-closure of `seed_states` while recording all ε-edges traversed.
-    """
+    """Compute ε-closure of `seed_states` while recording all ε-edges traversed."""
     closure: Set[str] = set(seed_states)
     edges: Set[Tuple[str, str, str]] = set()
     queue: deque[str] = deque(sorted(closure, key=_state_sort_key))
 
     while queue:
         curr = queue.popleft()
-        for nxt in sorted(automaton.transitions.get((curr, EPSILON), set()), key=_state_sort_key):
+        for nxt in sorted(nfa.transitions.get((curr, EPSILON), set()), key=_state_sort_key):
             edges.add((curr, EPSILON, nxt))
             if nxt not in closure:
                 closure.add(nxt)
@@ -61,25 +58,18 @@ def epsilon_closure_with_edges(
     return closure, edges
 
 
-def simulate_automaton(automaton: Automaton, raw_input: str) -> SimulationResult:
-    """Simulate `raw_input` on `automaton`, returning all step frames and trace text."""
+def simulate_automaton(nfa: Automaton, raw_input: str) -> SimulationResult:
+    """Simulate `raw_input` on `nfa`, returning all step frames and manual calculation trace."""
     text = "" if raw_input == EPSILON else raw_input
     display_str = EPSILON if text == "" else text
 
     frames: List[SimulationFrame] = []
 
-    if automaton.is_nfa:
-        start_states, start_edges = epsilon_closure_with_edges(
-            automaton, {automaton.start_state}
-        )
-        desc0 = (
-            f"Start at {automaton.start_state}; "
-            f"ε-closure({{{automaton.start_state}}}) = {_format_state_set(start_states)}"
-        )
-    else:
-        start_states = {automaton.start_state}
-        start_edges = set()
-        desc0 = f"Start at initial state {automaton.start_state}"
+    start_states, start_edges = epsilon_closure_with_edges(nfa, {nfa.start_state})
+    desc0 = (
+        f"Start at {nfa.start_state}; "
+        f"ε-closure({{{nfa.start_state}}}) = {_format_state_set(start_states)}"
+    )
 
     frames.append(
         SimulationFrame(
@@ -98,36 +88,25 @@ def simulate_automaton(automaton: Automaton, raw_input: str) -> SimulationResult
         direct_targets: Set[str] = set()
 
         for u in sorted(curr_states, key=_state_sort_key):
-            for v in sorted(automaton.transitions.get((u, ch), set()), key=_state_sort_key):
+            for v in sorted(nfa.transitions.get((u, ch), set()), key=_state_sort_key):
                 direct_edges.add((u, ch, v))
                 direct_targets.add(v)
 
-        if automaton.is_nfa:
-            next_states, eps_edges = epsilon_closure_with_edges(automaton, direct_targets)
-            step_edges = direct_edges | eps_edges
-            if ch not in automaton.alphabet:
-                desc = (
-                    f"Read '{ch}' (not in Σ={_format_state_set(automaton.alphabet)}) "
-                    f"-> active states = ∅"
-                )
-            elif not direct_targets:
-                desc = f"Read '{ch}' from {_format_state_set(curr_states)} -> move = ∅ (stuck)"
-            else:
-                desc = (
-                    f"Read '{ch}': move({_format_state_set(curr_states)}, '{ch}') = "
-                    f"{_format_state_set(direct_targets)} -> ε-closure = {_format_state_set(next_states)}"
-                )
+        next_states, eps_edges = epsilon_closure_with_edges(nfa, direct_targets)
+        step_edges = direct_edges | eps_edges
+
+        if ch not in nfa.alphabet:
+            desc = (
+                f"Read '{ch}' (not in Σ={_format_state_set(nfa.alphabet)}) "
+                f"-> active states = ∅"
+            )
+        elif not direct_targets:
+            desc = f"Read '{ch}' from {_format_state_set(curr_states)} -> move = ∅ (stuck)"
         else:
-            next_states = direct_targets
-            step_edges = direct_edges
-            if ch not in automaton.alphabet:
-                desc = f"Read '{ch}' (not in Σ) -> ∅ (no transition)"
-            elif not next_states:
-                desc = f"Read '{ch}' from {_format_state_set(curr_states)} -> ∅ (Dead / Undefined)"
-            else:
-                src_str = ", ".join(sorted(curr_states, key=_state_sort_key))
-                dst_str = ", ".join(sorted(next_states, key=_state_sort_key))
-                desc = f"Read '{ch}': δ({src_str}, '{ch}') = {dst_str}"
+            desc = (
+                f"Read '{ch}': move({_format_state_set(curr_states)}, '{ch}') = "
+                f"{_format_state_set(direct_targets)} -> ε-closure = {_format_state_set(next_states)}"
+            )
 
         frames.append(
             SimulationFrame(
@@ -142,14 +121,14 @@ def simulate_automaton(automaton: Automaton, raw_input: str) -> SimulationResult
         curr_states = next_states
 
     final_active = frames[-1].active_states
-    accepting_hit = final_active & automaton.accept_states
+    accepting_hit = final_active & nfa.accept_states
     accepted = bool(accepting_hit)
 
     lines = [
-        f"SIMULATION TRACE ({automaton.name})",
+        f"SIMULATION TRACE ({nfa.name})",
         "-" * 60,
         f"Test String   : {display_str}   (length = {len(text)})",
-        f"Accept States : {_format_state_set(automaton.accept_states)}",
+        f"Accept States : {_format_state_set(nfa.accept_states)}",
         "",
     ]
     for frame in frames:
@@ -173,13 +152,13 @@ def simulate_automaton(automaton: Automaton, raw_input: str) -> SimulationResult
 
 
 def generate_sample_tests(
-    automaton: Automaton, max_samples: int = 8
+    nfa: Automaton, max_samples: int = 8
 ) -> List[Tuple[str, bool]]:
     """
     Generate up to `max_samples` representative test strings (accepted & rejected)
-    in breadth-first length order over `automaton.alphabet`.
+    in breadth-first length order over `nfa.alphabet`.
     """
-    alphabet = automaton.alphabet[:4]  # Keep branching manageable for large alphabets
+    alphabet = nfa.alphabet[:4]
     candidates: List[str] = [""]
     queue: deque[str] = deque([""])
     max_candidates = 240
@@ -200,7 +179,7 @@ def generate_sample_tests(
     half = max_samples // 2
 
     for s in candidates:
-        res = simulate_automaton(automaton, s)
+        res = simulate_automaton(nfa, s)
         if res.accepted and len(accepted_cases) < half:
             accepted_cases.append((s, True))
         elif not res.accepted and len(rejected_cases) < half:
@@ -208,14 +187,13 @@ def generate_sample_tests(
         if len(accepted_cases) >= half and len(rejected_cases) >= half:
             break
 
-    # Top up if one bucket has fewer than half (e.g., Σ* or ∅)
     combined = accepted_cases + rejected_cases
     if len(combined) < max_samples:
         seen = {s for s, _ in combined}
         for s in candidates:
             if s in seen:
                 continue
-            res = simulate_automaton(automaton, s)
+            res = simulate_automaton(nfa, s)
             combined.append((s, res.accepted))
             seen.add(s)
             if len(combined) >= max_samples:

@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RE → NFA Converter, Graphical Tree &amp; Simulator</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Input & Presets Card -->
+    <header class="card top-card">
+      <div class="top-header">
+        <div class="title-group">
+          <h1>RE → NFA Converter &amp; Simulator</h1>
+          <span class="subtitle">Thompson's ε-NFA Construction • Graphical Transition Tree • Live Simulator</span>
+        </div>
+        <div id="error-banner" class="error-banner" role="alert" hidden></div>
+      </div>
+
+      <div class="input-row">
+        <label class="field-label" for="regex-input">Regex:</label>
+        <input
+          id="regex-input"
+          class="mono-input regex-input"
+          type="text"
+          value="(a|b)*abb"
+          spellcheck="false"
+          autocomplete="off"
+          placeholder="Enter regular expression, e.g. (a|b)*abb"
+        />
+
+        <div class="op-group" aria-label="Quick operators">
+          <button type="button" class="pill op-btn" data-insert="|">|</button>
+          <button type="button" class="pill op-btn" data-insert="*">*</button>
+          <button type="button" class="pill op-btn" data-insert="+">+</button>
+          <button type="button" class="pill op-btn" data-insert="?">?</button>
+          <button type="button" class="pill op-btn" data-insert="ε">ε</button>
+        </div>
+
+        <label class="checkbox-label">
+          <input id="plus-union" type="checkbox" />
+          <span>'+' as Union</span>
+        </label>
+
+        <select id="preset-select" class="preset-select" aria-label="Preset examples">
+          <option value="">Examples...</option>
+          <option value="(a|b)*abb|aabb">(a|b)*abb — Ends with 'abb'</option>
+          <option value="0*1(0|1)*|00110">0*1(0|1)* — Contains at least one '1'</option>
+          <option value="(ab|ba)*|abbaab">(ab|ba)* — Repeated 'ab' or 'ba'</option>
+          <option value="ab?c+|accc">ab?c+ — Optional 'b' &amp; 1+ 'c'</option>
+          <option value="(0|1)*01|1101">(0|1)*01 — Binary ending in '01'</option>
+          <option value="a(b|c)*d|abcbd">a(b|c)*d — Starts 'a', ends 'd'</option>
+          <option value="(aa|bb)*|aabbaa">(aa|bb)* — Even pairs of a's / b's</option>
+          <option value="(a|ε)b*|bbb">(a|ε)b* — Optional 'a' then b*</option>
+        </select>
+
+        <button id="convert-btn" type="button" class="btn-primary">Convert</button>
+      </div>
+    </header>
+
+    <!-- Simulation & NFA Summary Bar -->
+    <section class="card sim-bar">
+      <div class="sim-left">
+        <span id="nfa-info" class="nfa-info">ε-NFA</span>
+        <div id="input-tape" class="input-tape" aria-label="Input tape"></div>
+      </div>
+
+      <div class="sim-right">
+        <label class="field-label muted" for="test-input">Test String:</label>
+        <input
+          id="test-input"
+          class="mono-input test-input"
+          type="text"
+          value="aabb"
+          spellcheck="false"
+          autocomplete="off"
+          placeholder="ε or string"
+        />
+        <button id="sim-btn" type="button" class="pill">Simulate</button>
+        <button id="prev-btn" type="button" class="pill">◀ Prev</button>
+        <button id="step-btn" type="button" class="pill">Step ▶</button>
+        <button id="auto-btn" type="button" class="pill">Auto ▶</button>
+        <button id="reset-btn" type="button" class="pill">Reset</button>
+        <button id="samples-btn" type="button" class="pill">Sample Tests</button>
+        <span id="verdict-pill" class="verdict-pill">READY</span>
+      </div>
+    </section>
+
+    <!-- Main Split Workspace -->
+    <main class="workspace">
+      <!-- Left Card: Visual Diagrams & Table -->
+      <section class="card panel">
+        <div class="panel-toolbar">
+          <div class="pill-row">
+            <button type="button" class="pill view-pill active" data-view="split">Split (Graph + Tree)</button>
+            <button type="button" class="pill view-pill" data-view="graph">State Graph</button>
+            <button type="button" class="pill view-pill" data-view="tree">NFA Tree</button>
+            <button type="button" class="pill view-pill" data-view="syntax">Syntax Tree</button>
+            <button type="button" class="pill view-pill" data-view="table">Transition Table</button>
+          </div>
+          <div class="zoom-row">
+            <button id="zoom-out-btn" type="button" class="pill">−</button>
+            <button id="zoom-fit-btn" type="button" class="pill">Fit</button>
+            <button id="zoom-in-btn" type="button" class="pill">+</button>
+          </div>
+        </div>
+
+        <div class="panel-divider"></div>
+
+        <div class="vis-body">
+          <!-- Split View -->
+          <div id="split-view" class="split-view">
+            <div class="svg-slot">
+              <div class="svg-badge" id="split-graph-badge">ε-NFA — State Diagram</div>
+              <svg id="split-graph-svg" class="vis-svg" xmlns="http://www.w3.org/2000/svg"></svg>
+            </div>
+            <div class="split-divider"></div>
+            <div class="svg-slot">
+              <div class="svg-badge" id="split-tree-badge">ε-NFA — Transition Tree</div>
+              <svg id="split-tree-svg" class="vis-svg" xmlns="http://www.w3.org/2000/svg"></svg>
+            </div>
+          </div>
+
+          <!-- Single Diagram View -->
+          <div id="single-view" class="single-view" hidden>
+            <div class="svg-badge" id="single-badge">ε-NFA</div>
+            <svg id="single-svg" class="vis-svg" xmlns="http://www.w3.org/2000/svg"></svg>
+          </div>
+
+          <!-- Transition Table View -->
+          <div id="table-view" class="table-view" hidden>
+            <table id="transition-table" class="transition-table"></table>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Card: Manual Construction & Simulation Output -->
+      <section class="card panel">
+        <div class="panel-toolbar">
+          <div class="pill-row">
+            <button type="button" class="pill out-pill active" data-tab="all">All Manual Steps</button>
+            <button type="button" class="pill out-pill" data-tab="postfix">1. Postfix</button>
+            <button type="button" class="pill out-pill" data-tab="nfa">2. NFA Steps</button>
+            <button type="button" class="pill out-pill" data-tab="sim">Simulation</button>
+          </div>
+          <button id="copy-btn" type="button" class="pill">Copy</button>
+        </div>
+
+        <div class="panel-divider"></div>
+
+        <div id="output-console" class="output-console"></div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,14 +1,11 @@
 """
-automata_engine.py — Member 1: Regex Parser, AST & Automata Conversion Pipeline
-================================================================================
-Converts a Regular Expression into:
-  1. Explicit Concatenation & Shunting-Yard Postfix Expression + Syntax AST
-  2. ε-NFA (Thompson's Construction)
-  3. DFA (Subset Construction via ε-closure & move)
-  4. Minimized DFA (Equivalence Partition / Hopcroft-style Refinement)
-  5. Optional Complete DFA with Trap / Dead State (Φ)
+automata_engine.py — Member 1: Regex Parser, AST & Thompson's ε-NFA Engine
+===========================================================================
+Converts a Regular Expression into an ε-NFA:
+  1. Preprocessing, Explicit Concatenation & Shunting-Yard Postfix + Syntax AST
+  2. Thompson's Construction (ε-NFA) + Formal 5-Tuple & Per-State ε-Closures
 
-Generates detailed textbook-style Manual Construction Steps for every phase.
+Generates detailed textbook-style Manual Construction & Calculation Steps.
 """
 
 from __future__ import annotations
@@ -43,7 +40,7 @@ class ASTNode:
 
 @dataclass
 class Automaton:
-    """Formal representation of a Finite Automaton (ε-NFA, DFA, or Minimized DFA)."""
+    """Formal representation of an ε-NFA: N = (Q, Σ, δ, q0, F)."""
 
     name: str
     states: List[str]
@@ -51,8 +48,6 @@ class Automaton:
     transitions: Dict[Tuple[str, str], Set[str]]
     start_state: str
     accept_states: Set[str]
-    is_nfa: bool
-    state_subsets: Dict[str, str] = field(default_factory=dict)
 
     def transition_count(self) -> int:
         return sum(len(dsts) for dsts in self.transitions.values())
@@ -60,7 +55,7 @@ class Automaton:
 
 @dataclass
 class ConversionResult:
-    """Complete output of the RE -> FA conversion pipeline."""
+    """Complete output of the RE -> ε-NFA conversion pipeline."""
 
     raw_regex: str
     explicit_regex: str
@@ -68,15 +63,11 @@ class ConversionResult:
     postfix_display: str
     ast: ASTNode
     nfa: Automaton
-    dfa: Automaton
-    min_dfa: Automaton
     manual_steps: Dict[str, str]
 
 
 def _state_sort_key(state_name: str) -> Tuple[int, int, str]:
-    """Sort q0..q10, D0..D10, M0..M10 numerically while keeping Φ last."""
-    if state_name in {"Φ", "DEAD", "Trap"}:
-        return (2, 0, state_name)
+    """Sort q0..q10 numerically."""
     prefix = state_name[:1]
     rest = state_name[1:]
     if rest.isdigit():
@@ -218,7 +209,6 @@ def to_postfix_and_ast(
         if tok_type in {"SYM", "EPS"}:
             output.append((tok_type, tok_val))
         elif tok_type in {"STAR", "PLUS", "OPT"}:
-            # Postfix unary operator applies immediately to top expression
             output.append((tok_type, tok_val))
         elif tok_type == "LPAREN":
             op_stack.append((tok_type, tok_val))
@@ -287,6 +277,19 @@ def _ast_to_expr(node: ASTNode) -> str:
     if node.op == "UNION":
         return f"({_ast_to_expr(node.children[0])}|{_ast_to_expr(node.children[1])})"
     return node.label()
+
+
+def epsilon_closure(nfa: Automaton, seed_states: Iterable[str]) -> FrozenSet[str]:
+    """Compute the set of NFA states reachable from seed_states using zero or more ε transitions."""
+    closure: Set[str] = set(seed_states)
+    queue: deque[str] = deque(seed_states)
+    while queue:
+        curr = queue.popleft()
+        for nxt in nfa.transitions.get((curr, EPSILON), set()):
+            if nxt not in closure:
+                closure.add(nxt)
+                queue.append(nxt)
+    return frozenset(closure)
 
 
 def build_thompson_nfa(
@@ -449,303 +452,29 @@ def build_thompson_nfa(
         transitions=transitions,
         start_state=start_state,
         accept_states={accept_state},
-        is_nfa=True,
-        state_subsets={s: s for s in states},
     )
 
     step_lines.extend(
         [
-            "ε-NFA Summary:",
-            f"  Start State  : {start_state}",
-            f"  Accept State : {accept_state}",
-            f"  Total States : {len(states)} ({', '.join(states)})",
-            f"  Transitions  : {nfa.transition_count()}",
+            "Formal 5-Tuple N = (Q, Σ, δ, q0, F):",
+            f"  Q (States)      : {_format_state_set(states)}  (total = {len(states)})",
+            f"  Σ (Alphabet)    : {_format_state_set(alphabet) if alphabet else '∅'}",
+            f"  q0 (Start)      : {start_state}",
+            f"  F (Accept)      : {{{accept_state}}}",
+            f"  |δ| Transitions : {nfa.transition_count()}",
+            "",
+            "Per-State ε-Closure Reference:",
         ]
     )
+    for st in states:
+        cl = epsilon_closure(nfa, {st})
+        step_lines.append(f"  ε-closure({st}) = {_format_state_set(cl)}")
+
     return nfa, "\n".join(step_lines)
 
 
-def epsilon_closure(nfa: Automaton, seed_states: Iterable[str]) -> FrozenSet[str]:
-    """Compute the set of NFA states reachable from seed_states using zero or more ε transitions."""
-    closure: Set[str] = set(seed_states)
-    queue: deque[str] = deque(seed_states)
-    while queue:
-        curr = queue.popleft()
-        for nxt in nfa.transitions.get((curr, EPSILON), set()):
-            if nxt not in closure:
-                closure.add(nxt)
-                queue.append(nxt)
-    return frozenset(closure)
-
-
-def move(nfa: Automaton, states: Iterable[str], symbol: str) -> FrozenSet[str]:
-    """Compute the set of NFA states reachable by a single transition on `symbol`."""
-    reached: Set[str] = set()
-    for s in states:
-        reached.update(nfa.transitions.get((s, symbol), set()))
-    return frozenset(reached)
-
-
-def build_subset_dfa(nfa: Automaton) -> Tuple[Automaton, str]:
-    """Convert an ε-NFA to a DFA using Subset Construction (Powerset Construction)."""
-    step_lines: List[str] = [
-        "PHASE 3: SUBSET CONSTRUCTION (ε-NFA -> DFA)",
-        "-" * 60,
-    ]
-
-    d0_set = epsilon_closure(nfa, {nfa.start_state})
-    subset_to_name: Dict[FrozenSet[str], str] = {d0_set: "D0"}
-    queue: deque[FrozenSet[str]] = deque([d0_set])
-    dfa_states: List[str] = ["D0"]
-    dfa_transitions: Dict[Tuple[str, str], Set[str]] = {}
-    dfa_accept: Set[str] = set()
-    state_subsets: Dict[str, str] = {"D0": _format_state_set(d0_set)}
-
-    if d0_set & nfa.accept_states:
-        dfa_accept.add("D0")
-
-    step_lines.append(f"Initial State: D0 = ε-closure({{{nfa.start_state}}}) = {_format_state_set(d0_set)}")
-    if "D0" in dfa_accept:
-        step_lines.append(f"  -> D0 is an ACCEPT state (contains { _format_state_set(d0_set & nfa.accept_states) })")
-    step_lines.append("")
-
-    while queue:
-        curr_set = queue.popleft()
-        curr_name = subset_to_name[curr_set]
-        step_lines.append(f"Expanding {curr_name} = {_format_state_set(curr_set)}:")
-
-        if not nfa.alphabet:
-            step_lines.append("  (Alphabet Σ is empty; no symbol transitions.)")
-        for sym in nfa.alphabet:
-            mv = move(nfa, curr_set, sym)
-            if not mv:
-                step_lines.append(f"  move({curr_name}, '{sym}') = ∅   =>   No transition (Dead/Φ)")
-                continue
-
-            cl = epsilon_closure(nfa, mv)
-            is_new = cl not in subset_to_name
-            if is_new:
-                new_name = f"D{len(dfa_states)}"
-                subset_to_name[cl] = new_name
-                dfa_states.append(new_name)
-                state_subsets[new_name] = _format_state_set(cl)
-                queue.append(cl)
-                if cl & nfa.accept_states:
-                    dfa_accept.add(new_name)
-
-            target_name = subset_to_name[cl]
-            dfa_transitions[(curr_name, sym)] = {target_name}
-            new_tag = " [NEW]" if is_new else ""
-            acc_tag = " [ACCEPT]" if (is_new and target_name in dfa_accept) else ""
-            step_lines.append(
-                f"  move({curr_name}, '{sym}') = {_format_state_set(mv)}  ->  "
-                f"ε-closure = {_format_state_set(cl)}  =>  {target_name}{new_tag}{acc_tag}"
-            )
-        step_lines.append("")
-
-    dfa = Automaton(
-        name="DFA",
-        states=dfa_states,
-        alphabet=list(nfa.alphabet),
-        transitions=dfa_transitions,
-        start_state="D0",
-        accept_states=dfa_accept,
-        is_nfa=False,
-        state_subsets=state_subsets,
-    )
-
-    step_lines.extend(
-        [
-            "DFA Summary:",
-            f"  Start State   : D0",
-            f"  Accept States : {_format_state_set(dfa_accept)}",
-            f"  Total States  : {len(dfa_states)} ({', '.join(dfa_states)})",
-        ]
-    )
-    return dfa, "\n".join(step_lines)
-
-
-def minimize_dfa(dfa: Automaton) -> Tuple[Automaton, str]:
-    """
-    Minimize a DFA via equivalence partitioning (0-equiv, 1-equiv, ...).
-
-    Missing transitions are encoded as sentinel group `-1` so states with an
-    undefined transition on symbol `a` are properly distinguished from states that
-    do transition on `a`.
-    """
-    step_lines: List[str] = [
-        "PHASE 4: DFA MINIMIZATION (EQUIVALENCE PARTITIONING)",
-        "-" * 60,
-    ]
-
-    # Ensure only states reachable from start_state are considered
-    reachable: Set[str] = {dfa.start_state}
-    q: deque[str] = deque([dfa.start_state])
-    while q:
-        u = q.popleft()
-        for sym in dfa.alphabet:
-            for v in dfa.transitions.get((u, sym), set()):
-                if v not in reachable:
-                    reachable.add(v)
-                    q.append(v)
-
-    ordered_states = [s for s in dfa.states if s in reachable]
-    non_accept = [s for s in ordered_states if s not in dfa.accept_states]
-    accept = [s for s in ordered_states if s in dfa.accept_states]
-
-    partition: List[List[str]] = []
-    if non_accept:
-        partition.append(non_accept)
-    if accept:
-        partition.append(accept)
-
-    def fmt_partition(part: List[List[str]]) -> str:
-        return "[ " + ",  ".join("{" + ", ".join(g) + "}" for g in part) + " ]"
-
-    step_lines.append("0-Equivalence Partition (Non-Accepting vs Accepting):")
-    step_lines.append(f"  π0 = {fmt_partition(partition)}")
-    step_lines.append("")
-
-    iteration = 0
-    while True:
-        state_to_group: Dict[str, int] = {}
-        for g_idx, group in enumerate(partition):
-            for st in group:
-                state_to_group[st] = g_idx
-
-        next_partition: List[List[str]] = []
-        split_notes: List[str] = []
-
-        for group in partition:
-            if len(group) <= 1:
-                next_partition.append(group)
-                continue
-
-            buckets: Dict[Tuple[int, ...], List[str]] = {}
-            for st in group:
-                sig = []
-                for sym in dfa.alphabet:
-                    dsts = dfa.transitions.get((st, sym))
-                    if not dsts:
-                        sig.append(-1)
-                    else:
-                        dst = next(iter(dsts))
-                        sig.append(state_to_group[dst])
-                buckets.setdefault(tuple(sig), []).append(st)
-
-            if len(buckets) > 1:
-                parts_str = ", ".join("{" + ", ".join(b) + "}" for b in buckets.values())
-                split_notes.append(f"Split {{{', '.join(group)}}} -> {parts_str}")
-            next_partition.extend(buckets.values())
-
-        iteration += 1
-        step_lines.append(f"{iteration}-Equivalence Partition:")
-        if split_notes:
-            for note in split_notes:
-                step_lines.append(f"  * {note}")
-        else:
-            step_lines.append("  * No further splits — partition stabilized!")
-        step_lines.append(f"  π{iteration} = {fmt_partition(next_partition)}")
-        step_lines.append("")
-
-        if len(next_partition) == len(partition):
-            partition = next_partition
-            break
-        partition = next_partition
-
-    # Order minimized states: group containing start_state becomes M0
-    partition.sort(key=lambda g: (0 if dfa.start_state in g else 1, min(_state_sort_key(s) for s in g)))
-
-    old_to_min: Dict[str, str] = {}
-    min_states: List[str] = []
-    min_accept: Set[str] = set()
-    state_subsets: Dict[str, str] = {}
-
-    for idx, group in enumerate(partition):
-        m_name = f"M{idx}"
-        min_states.append(m_name)
-        sorted_group = sorted(group, key=_state_sort_key)
-        state_subsets[m_name] = "{ " + ", ".join(sorted_group) + " }"
-        for old_s in group:
-            old_to_min[old_s] = m_name
-        if any(old_s in dfa.accept_states for old_s in group):
-            min_accept.add(m_name)
-
-    min_transitions: Dict[Tuple[str, str], Set[str]] = {}
-    for group in partition:
-        rep = group[0]
-        src_m = old_to_min[rep]
-        for sym in dfa.alphabet:
-            dsts = dfa.transitions.get((rep, sym))
-            if dsts:
-                dst_old = next(iter(dsts))
-                min_transitions[(src_m, sym)] = {old_to_min[dst_old]}
-
-    min_dfa = Automaton(
-        name="Minimized DFA",
-        states=min_states,
-        alphabet=list(dfa.alphabet),
-        transitions=min_transitions,
-        start_state=old_to_min[dfa.start_state],
-        accept_states=min_accept,
-        is_nfa=False,
-        state_subsets=state_subsets,
-    )
-
-    step_lines.append("Minimized State Mapping:")
-    for m_name in min_states:
-        tag = " (Start)" if m_name == min_dfa.start_state else ""
-        tag += " (Accept)" if m_name in min_accept else ""
-        step_lines.append(f"  {m_name} = {state_subsets[m_name]}{tag}")
-    step_lines.append("")
-    step_lines.append(
-        f"Reduced DFA from {len(ordered_states)} state(s) to {len(min_states)} state(s)."
-    )
-    return min_dfa, "\n".join(step_lines)
-
-
-def with_dead_state(automaton: Automaton, label: str = "Φ") -> Automaton:
-    """
-    Return a total (complete) DFA by routing all missing transitions to a trap state `Φ`.
-    If the automaton is an ε-NFA or already complete, returns it unchanged.
-    """
-    if automaton.is_nfa or not automaton.alphabet:
-        return automaton
-
-    missing_pairs: List[Tuple[str, str]] = []
-    for st in automaton.states:
-        for sym in automaton.alphabet:
-            if not automaton.transitions.get((st, sym)):
-                missing_pairs.append((st, sym))
-
-    if not missing_pairs:
-        return automaton
-
-    new_transitions: Dict[Tuple[str, str], Set[str]] = {
-        k: set(v) for k, v in automaton.transitions.items()
-    }
-    for st, sym in missing_pairs:
-        new_transitions[(st, sym)] = {label}
-    for sym in automaton.alphabet:
-        new_transitions[(label, sym)] = {label}
-
-    new_subsets = dict(automaton.state_subsets)
-    new_subsets[label] = "Trap / Dead State (∅)"
-
-    return Automaton(
-        name=automaton.name,
-        states=list(automaton.states) + [label],
-        alphabet=list(automaton.alphabet),
-        transitions=new_transitions,
-        start_state=automaton.start_state,
-        accept_states=set(automaton.accept_states),
-        is_nfa=False,
-        state_subsets=new_subsets,
-    )
-
-
 def convert_regex(regex: str, plus_as_union: bool = False) -> ConversionResult:
-    """Run the full RE -> Postfix/AST -> ε-NFA -> DFA -> Minimized DFA pipeline."""
+    """Run the RE -> Postfix/AST -> Thompson ε-NFA conversion pipeline."""
     explicit_tokens = tokenize_regex(regex, plus_as_union=plus_as_union)
     explicit_str = "".join(val for _, val in explicit_tokens)
     postfix_tokens, ast = to_postfix_and_ast(explicit_tokens)
@@ -769,10 +498,7 @@ def convert_regex(regex: str, plus_as_union: bool = False) -> ConversionResult:
     )
 
     nfa, nfa_steps = build_thompson_nfa(ast, alphabet)
-    dfa, dfa_steps = build_subset_dfa(nfa)
-    min_dfa, min_steps = minimize_dfa(dfa)
-
-    all_steps = "\n\n".join([postfix_steps, nfa_steps, dfa_steps, min_steps])
+    all_steps = "\n\n".join([postfix_steps, nfa_steps])
 
     return ConversionResult(
         raw_regex=regex.strip(),
@@ -781,13 +507,9 @@ def convert_regex(regex: str, plus_as_union: bool = False) -> ConversionResult:
         postfix_display=postfix_str,
         ast=ast,
         nfa=nfa,
-        dfa=dfa,
-        min_dfa=min_dfa,
         manual_steps={
             "postfix": postfix_steps,
             "nfa": nfa_steps,
-            "dfa": dfa_steps,
-            "min_dfa": min_steps,
             "all": all_steps,
         },
     )
